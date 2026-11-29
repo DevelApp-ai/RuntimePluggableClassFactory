@@ -441,7 +441,8 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
 
         /// <summary>
         /// Executes a command in the plugin container over the Kubernetes exec API
-        /// (SPDY multiplexed stream). <paramref name="inputData"/> is written to the
+        /// (WebSocket transport, v4.channel.k8s.io channel-multiplexed subprotocol).
+        /// <paramref name="inputData"/> is written to the
         /// process stdin; stdout/stderr are captured and the process exit code is
         /// returned. Virtual so tests and local harnesses can substitute a fake
         /// transport without a cluster.

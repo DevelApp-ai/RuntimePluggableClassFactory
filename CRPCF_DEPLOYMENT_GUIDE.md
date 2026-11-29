@@ -218,7 +218,12 @@ rules:
   verbs: ["create", "delete", "get", "list", "watch", "update", "patch"]
 - apiGroups: [""]
   resources: ["pods/exec"]
-  verbs: ["create"]
+  # "get" is required for WebSocket exec clients (KubernetesClient's
+  # NamespacedPodExecAsync, kubectl >= 1.30): the WebSocket upgrade is an HTTP
+  # GET and the API server authorizes it with the "get" verb on pods/exec.
+  # "create" stays required for legacy SPDY/POST exec clients, and k8s >= 1.35
+  # additionally verifies "create" on the WebSocket path (issue #61).
+  verbs: ["create", "get"]
 - apiGroups: [""]
   resources: ["pods/log"]
   verbs: ["get", "list"]
@@ -1169,6 +1174,13 @@ kubectl logs -l app=crpcf-orchestrator -n crpcf-system --tail=100
 # Check RBAC permissions
 kubectl auth can-i create pods --as=system:serviceaccount:crpcf-system:crpcf-orchestrator -n crpcf-plugins
 
+# Exec needs BOTH verbs on pods/exec (issue #61): WebSocket exec clients
+# (KubernetesClient NamespacedPodExecAsync) authorize the GET handshake with
+# "get" - a create-only grant fails with "403 ... when status code '101' was
+# expected" - and legacy SPDY/POST clients use "create".
+kubectl auth can-i create pods/exec --as=system:serviceaccount:crpcf-system:crpcf-orchestrator -n crpcf-plugins
+kubectl auth can-i get pods/exec --as=system:serviceaccount:crpcf-system:crpcf-orchestrator -n crpcf-plugins
+
 # Check resource quotas
 kubectl describe resourcequota -n crpcf-plugins
 
@@ -1352,7 +1364,7 @@ result.ExecutionId     // string → correlates orchestrator logs
 
    - `CreateContainerAsync` waits for the pod to become **Ready** *or* reach a **terminal phase**: a batch-style plugin pod (image entrypoint, or `ContainerSpec.Command`/`Args`, that exits) completes as `Succeeded` and the returned `ContainerInstance.Status` is `Stopped` — no more Ready-timeout for completing pods. Creation failures are detected fast and reported with the kubelet reason: `Failed` phase, `Pending` + `Status.Reason` (e.g. `CreateContainerError`, `ErrImagePull`), container `waiting` reasons (`ImagePullBackOff`, `CreateContainerConfigError`, `CrashLoopBackOff`, ...) and non-zero `terminated` exit codes all surface as `ContainerOrchestrationException` carrying the reason, on the first poll that shows them. Poll budget: `KubernetesOrchestratorOptions.PodReadyMaxAttempts` (default 30) x `PodReadyPollIntervalMs` (default 2000). Pod names are generated as `plugin-<crpcf.plugin-name label>-<guid>`: the label is sanitized to a DNS-1123 subdomain (lowercase alphanumerics, `-`, `.`) and the full name is capped at 63 chars, so any plugin name yields a valid pod name. Failures during name/pod-definition generation surface as `ContainerOrchestrationException` (raw exception as `InnerException`).
    - `ContainerSpec` gains `Command` / `Args` (entrypoint override; empty = the image entrypoint runs unchanged) and `ContainerSecurity.RunAsUser` (`long?`, wired into the container security context next to the existing `RunAsNonRoot` / `ReadOnlyRootFilesystem` / `AllowPrivilegeEscalation` / capabilities).
-   - `ExecuteAsync` performs a **real Kubernetes exec** (`IKubernetes.NamespacedPodExecAsync`, SPDY multiplexed stream): the command defaults to `/app/plugin-executor` and can be overridden per request via `ContainerExecutionRequest.ExecutionConfiguration["command"]` (a `List<string>`); `InputData` is written to the process **stdin**, stdout/stderr are captured. `ContainerExecutionResult` carries the real `ExitCode`, `Output` (stdout), `Error` (stderr, or an exit-code message when stderr is empty), `Success = ExitCode == 0`, and the measured `ExecutionTime`. `ContainerExecutionRequest.Timeout` is enforced with a linked cancellation token: on deadline the exec is killed and the result is `Success = false, ExitCode = -1, Error = "Execution timed out after ..."` (caller cancellation still propagates as `OperationCanceledException`, it is not swallowed into a result).
+   - `ExecuteAsync` performs a **real Kubernetes exec** (`IKubernetes.NamespacedPodExecAsync`, WebSocket transport with the `v4.channel.k8s.io` channel-multiplexed subprotocol — the upgrade is an HTTP GET, so the orchestrator ServiceAccount needs `pods/exec` with **both `create` and `get`**, see §3.1): the command defaults to `/app/plugin-executor` and can be overridden per request via `ContainerExecutionRequest.ExecutionConfiguration["command"]` (a `List<string>`); `InputData` is written to the process **stdin**, stdout/stderr are captured. `ContainerExecutionResult` carries the real `ExitCode`, `Output` (stdout), `Error` (stderr, or an exit-code message when stderr is empty), `Success = ExitCode == 0`, and the measured `ExecutionTime`. `ContainerExecutionRequest.Timeout` is enforced with a linked cancellation token: on deadline the exec is killed and the result is `Success = false, ExitCode = -1, Error = "Execution timed out after ..."` (caller cancellation still propagates as `OperationCanceledException`, it is not swallowed into a result).
    - The K8s transport sits behind `protected virtual` wrappers (`CreatePodAsync`, `ReadPodAsync`, `DeletePodAsync`, `ListPodsAsync`, `ExecInPodAsync`), so tests and local harnesses (k8s-testkit-style, issue #52) can fake the cluster without stream plumbing. The repo ships hermetic tests over a mocked `NamespacedPodExecAsync` plus live-cluster contract tests gated on `CRPCF_K8S_LIVE_TESTS=1` (`KubernetesLiveContractTests`).
 
 3. **`HybridPluginFactory<T>`** — mixes a traditional `PluginClassFactory<T>` with an `IContainerizedPluginOrchestrator` behind one `GetPluginAsync(module, name, version, mode, ct)` call (`PluginExecutionMode.Traditional | Containerized | Auto`, `PreferContainerized` option). The returned containerized plugin is a `ContainerizedPluginProxy<T>`: an `IPluginClass`/`ITypedPluginClass` adapter whose `ExecuteAsync(context, input)` serializes input to JSON, calls `ExecutePluginAsync`, and returns `PluginExecutionResult<object>` — so containerized plugins flow through existing `TypedPluginClassFactory<T,TIn,TOut>` call sites unchanged.
