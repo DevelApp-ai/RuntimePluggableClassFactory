@@ -20,7 +20,7 @@ namespace RuntimePluggableClassFactory.Containerized.Tests
     /// <summary>
     /// Hermetic tests for the shipped KubernetesOrchestrator (issues #56/#57):
     /// real exec wiring is verified by mocking IKubernetes.NamespacedPodExecAsync
-    /// (the SPDY exec entry point), pod lifecycle by a fake cluster behind the
+    /// (the WebSocket exec entry point), pod lifecycle by a fake cluster behind the
     /// orchestrator's virtual transport wrappers. No cluster, no network.
     /// </summary>
     [TestClass]
