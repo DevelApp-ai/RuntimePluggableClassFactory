@@ -1,0 +1,26 @@
+{
+  "capturedAtUtc": "2026-11-29T14:48:10Z",
+  "runId": "20261129_z13",
+  "producer": "k8s-testkit v11, suite 13 (raw: results/measurements/13-rpcf-container-runtime.json and 13-environment-k3s.txt in the k8s-testkit results, external to this repo; aggregates transcribed into this committed run). Source: issue #52 comments, 2026-11-29 (v10 run 14:25:45Z, v11 run 14:48:10Z)",
+  "machine": "Z13 dedicated hardware (issue #52)",
+  "cluster": {
+    "type": "single-node k3s",
+    "kubernetesVersion": "v1.37.2",
+    "runtime": "containerd via k3s, single node in WSL2"
+  },
+  "packageUnderTest": {
+    "id": "DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes",
+    "version": "2.1.22",
+    "source": "stable release v2.1.22 (2026-11-29) restored from the package feed",
+    "apiSurface": "KubernetesOrchestrator.CreateContainerAsync / ExecuteAsync / DestroyContainerAsync / ListContainersAsync"
+  },
+  "rbac": "orchestrator ServiceAccount granted pods/exec with verbs [create, get] (WebSocket exec handshake authorizes the GET with 'get' - issue #61); v10 run failed exec with 403-on-101 before the grant",
+  "sampling": {
+    "coldStartSamples": 8,
+    "coldStartWarmup": "one warm-up image pull before sampling",
+    "dispatchSamples": 5,
+    "throughputBatchSize": 6,
+    "imagePullExcluded": "image build/pull time intentionally excluded (RPCF ships NuGet packages, not a container image); warm-up pull done before sampling"
+  },
+  "notes": "kubelet/OS/kernel/containerd versions are captured by the suite in 13-environment-k3s.txt (k8s-testkit results, external to this repo). Per-sample raw arrays live there; only aggregates are committed here to avoid transcribing unverified per-sample values."
+}

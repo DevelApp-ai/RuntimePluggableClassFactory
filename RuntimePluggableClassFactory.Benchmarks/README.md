@@ -27,9 +27,11 @@ Committed runs:
 - `data/20261116_sandbox/` — first tranche (M1, M2 seam, M4, M5)
 - `data/20261123_sandbox/` — second tranche (M2 container leg, M3) plus a fresh M1/M2/M4/M5 run
 - `data/20261124_sandbox/` — post-#51-fix full run (all six modules), primarily the M5 fix-verification run
+- `data/20261129_z13/` — **first real container-runtime run** (issue #52): single-replica pods on a live single-node k3s v1.37.2 cluster on the Z13 machine, driven through the released `...Containerized.Kubernetes` v2.1.22 `KubernetesOrchestrator` by k8s-testkit v11 suite 13 (not by this in-repo harness — the harness stays hermetic; the k8s-testkit aggregates are transcribed and committed here)
 
-All on a sandbox vCPU environment — see each run's `summary.md` for the honest
-environment note.
+The `*_sandbox` runs were produced on a sandbox vCPU environment — see each
+run's `summary.md` for the honest environment note; `20261129_z13` ran on the
+Z13 machine.
 
 ## Measurements
 
@@ -38,6 +40,7 @@ environment note.
 | `M1RawThresholdData` | 1 — raw benchmark data behind perf thresholds | The eight PerformanceTests.cs scenarios with larger sample counts, recording raw distributions (min/mean/median/P90/P95/P99/max/stdev) instead of pass/fail verdicts, next to the enforced threshold values. |
 | `M2ModeComparison` | 2 — mode comparison (seam half) | Payload sweep (8 B / 10 KB / 100 KB) in-process vs containerized-seam dispatch, sequential + 8-worker-concurrent throughput, and HybridPluginFactory auto-resolution overhead (direct vs traditional-first vs containerized-first hit vs miss-fallback). The seam half runs an in-memory orchestrator and measures the CRPCF dispatch path only. |
 | `M2ContainerLeg` | 2 — mode comparison (container leg) | The out-of-process half: the same plugin shipped to a REAL separate plugin host process (`RuntimePluggableClassFactory.PluginHost`, the binary a plugin container image would run as ENTRYPOINT) dispatched over the shipped CRPCF proxy path with per-call JSON-over-pipe IPC; cold start (package staging + spawn-to-ready) over N deploy/undeploy cycles, the IPC protocol floor, payload sweep against a same-run in-process baseline, sequential + concurrent throughput, and auto-resolution over a live/deployment-aware orchestrator. |
+| M2 container-runtime leg (`m2d`) | 2 — mode comparison (container-runtime leg) | Not produced by this harness: measured by **k8s-testkit v11 suite 13** against the released `...Containerized.Kubernetes` v2.1.22 `KubernetesOrchestrator` on a live single-node k3s cluster (Z13) — pod create→Ready cold start, graceful delete, sequential pod-creation throughput, and `ExecuteAsync` WebSocket-exec round-trips. Committed as `data/20261129_z13/` (issue #52). |
 | `M3MigrationStudy` | 3 — migration study | Live promotion of `Test.SpecificClassImpl` v1.2.1 from in-process to containerized(host) execution inside one long-running `HybridPluginFactory`: per-step wall-clock effort (deploy, health, switchover, rollback), zero-code call-site preservation (same `GetPluginAsync` signature), 8-case contract-test parity across baseline/promoted/rolled-back phases, and the rollback path (undeploy + auto fallback, factory never restarted). |
 | `M4SecurityEscapeRate` | 4 — security validator escape rate | An 8-item adversarial plugin corpus (committed C# source in `M4SecurityEscapeRate.cs`, compiled at run time with Roslyn) validated against Default/Strict/Permissive policies; per-level escape rates with issue codes, plus payload verification proving escaped items have the real capability. |
 | `M5UnloadVerification` | 5 — unload verification under sustained hybrid operation | Repeated load/execute/unload cycles with traditional and containerized-seam execution running concurrently, in the shipped loader wiring (real `DefaultPluginSecurityValidator`, metadata-only since the #51 fix); per-cycle leak detection via WeakReference survival, resident plugin assemblies with their AssemblyLoadContext, managed memory and GC collection counts. |
@@ -55,13 +58,18 @@ environment note.
     process with per-call JSON-over-pipe IPC and serialization, real
     spawn/teardown on deploy/undeploy. This is the process-hosting half of
     containerized execution.
-  - **Not measured in this environment** (no container runtime in the sandbox):
-    Docker image build/pull, cgroup/sandbox isolation overhead, network
-    transport for non-local pods, Kubernetes scheduling, and registry round
-    trips. `containerHost` numbers must not be presented as container-runtime
-    numbers; a real single-replica pod adds all of the above on top. The
-    Docker/K8s leg is the **remaining container work** (docker-capable
-    hardware / the Z13 machines).
+  - `containerRuntime` (M2 container-runtime leg, `data/20261129_z13/`): REAL
+    single-replica pods on a live k3s cluster, driven through the released
+    v2.1.22 `KubernetesOrchestrator` — this adds containerd/cgroup, K8s
+    scheduling and pod lifecycle on top of `containerHost`. Measured on the
+    Z13 machine (issue #52): cold start (create→Ready) mean ~2008 ms (dominated
+    by the 2 s Ready poll cadence), destroy ~3.2 ms, sequential pod creation
+    0.498 pods/s, `ExecuteAsync` WebSocket-exec round-trip mean 35 ms.
+    Still **not** measured there: image build/pull (excluded by design — RPCF
+    ships NuGet, not an image), network transport for non-local pods and
+    multi-node scheduling (single node, loopback).
+  - `containerHost` numbers (M2c/M3) must still not be presented as
+    container-runtime numbers; use the `20261129_z13` run for those.
 - **M3 scope**: the migration study covers the framework-level steps
   (package+deploy, switchover, parity, rollback) against the process host.
   A real promotion additionally involves registry push, image build and
