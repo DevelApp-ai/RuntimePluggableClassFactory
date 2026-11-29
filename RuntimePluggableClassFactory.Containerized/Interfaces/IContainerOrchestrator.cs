@@ -75,6 +75,16 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Interfaces
     {
         public string ImageName { get; set; } = string.Empty;
         public string ImageTag { get; set; } = "latest";
+        /// <summary>
+        /// Optional container entrypoint override. When empty, the image's own
+        /// entrypoint/CMD runs unchanged (batch-style plugins).
+        /// </summary>
+        public IList<string> Command { get; set; } = new List<string>();
+        /// <summary>
+        /// Optional arguments appended to <see cref="Command"/> (or to the image
+        /// entrypoint when <see cref="Command"/> is empty).
+        /// </summary>
+        public IList<string> Args { get; set; } = new List<string>();
         public Dictionary<string, string> Labels { get; set; } = new();
         public ContainerResources Resources { get; set; } = new();
         public ContainerSecurity Security { get; set; } = new();
@@ -99,6 +109,13 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Interfaces
     {
         public bool ReadOnlyFileSystem { get; set; } = true;
         public bool RunAsNonRoot { get; set; } = true;
+        /// <summary>
+        /// Optional explicit UID the container runs as. Null (default) lets the
+        /// image decide; set it together with <see cref="RunAsNonRoot"/> = true
+        /// for images that declare a non-root user, or set RunAsNonRoot = false
+        /// to run root-based images (busybox, nginx, redis, ...).
+        /// </summary>
+        public long? RunAsUser { get; set; }
         public bool AllowPrivilegeEscalation { get; set; } = false;
         public NetworkPolicy NetworkPolicy { get; set; } = NetworkPolicy.Isolated;
         public IEnumerable<string> AllowedCapabilities { get; set; } = Array.Empty<string>();
