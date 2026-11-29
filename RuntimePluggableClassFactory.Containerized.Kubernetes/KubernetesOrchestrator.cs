@@ -41,11 +41,14 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
             ContainerSpec spec,
             CancellationToken cancellationToken = default)
         {
-            var podName = GeneratePodName(spec);
-            var pod = CreatePodDefinition(spec, podName);
+            string podName = string.Empty;
+            V1Pod? pod;
 
             try
             {
+                podName = GeneratePodName(spec);
+                pod = CreatePodDefinition(spec, podName);
+
                 await CreatePodAsync(pod, cancellationToken);
 
                 _logger.LogInformation("Created pod {PodName} in namespace {Namespace}",
@@ -65,6 +68,10 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
                     Status = MapPodStatusToContainerStatus(finalPod.Status?.Phase),
                     Labels = spec.Labels
                 };
+            }
+            catch (ContainerOrchestrationException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -383,11 +390,39 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
         private static string GeneratePodName(ContainerSpec spec)
         {
             var prefix = spec.Labels.TryGetValue("crpcf.plugin-name", out var pluginName)
+                && !string.IsNullOrWhiteSpace(pluginName)
                 ? $"plugin-{pluginName}"
                 : "plugin";
 
-            var name = $"{prefix}-{Guid.NewGuid():N}";
-            return name.Length <= 63 ? name : name[..63]; // K8s name limit
+            // Pod names must be DNS-1123 subdomains (lowercase alphanumerics,
+            // '-' and '.', starting/ending alphanumeric); the plugin-name label
+            // flows into the name, so sanitize it. The prefix is capped so the
+            // "-{32-char guid}" suffix always fits within the 63-char limit.
+            var sanitized = SanitizeDns1123(prefix);
+            if (sanitized.Length > 30)
+            {
+                sanitized = sanitized[..30].TrimEnd('-', '.');
+                if (sanitized.Length == 0)
+                {
+                    sanitized = "plugin";
+                }
+            }
+
+            return $"{sanitized}-{Guid.NewGuid():N}"; // K8s name limit: 63 chars
+        }
+
+        private static string SanitizeDns1123(string value)
+        {
+            var sb = new StringBuilder(value.Length);
+            foreach (var c in value.ToLowerInvariant())
+            {
+                sb.Append(c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-' or '.'
+                    ? c
+                    : '-');
+            }
+
+            var result = sb.ToString().Trim('-', '.');
+            return result.Length > 0 ? result : "plugin";
         }
 
         private static IList<string> BuildExecutionCommand(ContainerExecutionRequest request)

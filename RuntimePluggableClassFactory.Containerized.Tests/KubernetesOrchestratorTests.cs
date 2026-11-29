@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -223,6 +224,83 @@ namespace RuntimePluggableClassFactory.Containerized.Tests
             Assert.IsTrue(container.SecurityContext!.RunAsNonRoot);
             Assert.IsTrue(container.SecurityContext.ReadOnlyRootFilesystem);
             Assert.IsNull(container.SecurityContext.RunAsUser);
+        }
+
+        // ------------------------------------------------------------------
+        // Issue #59: pod-name generation (DNS-1123, 63-char cap, wrapping)
+        // ------------------------------------------------------------------
+
+        private static bool IsDns1123Subdomain(string name) =>
+            Regex.IsMatch(name, "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$");
+
+        [TestMethod]
+        public async Task CreateContainerAsync_ShortPluginName_ReturnsInstanceWithValidPodName()
+        {
+            var orch = new FakeClusterOrchestrator(FastOptions());
+            orch.ReadSequence.Add(PodWithPhase("Succeeded"));
+
+            var instance = await orch.CreateContainerAsync(CreateSpec()); // label: demo
+
+            Assert.IsTrue(IsDns1123Subdomain(instance.Id), $"pod name '{instance.Id}' is not DNS-1123");
+            Assert.IsTrue(instance.Id.Length <= 63, $"pod name '{instance.Id}' exceeds 63 chars");
+            Assert.IsTrue(instance.Id.StartsWith("plugin-demo-", StringComparison.Ordinal));
+        }
+
+        [TestMethod]
+        public async Task CreateContainerAsync_LongPluginName_PodNameCappedAt63()
+        {
+            var orch = new FakeClusterOrchestrator(FastOptions());
+            orch.ReadSequence.Add(PodWithPhase("Succeeded"));
+            var spec = CreateSpec();
+            spec.Labels["crpcf.plugin-name"] = new string('a', 80);
+
+            var instance = await orch.CreateContainerAsync(spec);
+
+            Assert.IsTrue(instance.Id.Length <= 63, $"pod name '{instance.Id}' exceeds 63 chars");
+            Assert.IsTrue(IsDns1123Subdomain(instance.Id), $"pod name '{instance.Id}' is not DNS-1123");
+            Assert.IsTrue(instance.Id.StartsWith("plugin-aaaa", StringComparison.Ordinal));
+        }
+
+        [TestMethod]
+        public async Task CreateContainerAsync_InvalidCharsInPluginName_AreSanitizedToDns1123()
+        {
+            var orch = new FakeClusterOrchestrator(FastOptions());
+            orch.ReadSequence.Add(PodWithPhase("Succeeded"));
+            var spec = CreateSpec();
+            spec.Labels["crpcf.plugin-name"] = "Harness_Web!! x";
+
+            var instance = await orch.CreateContainerAsync(spec);
+
+            Assert.IsTrue(IsDns1123Subdomain(instance.Id), $"pod name '{instance.Id}' is not DNS-1123");
+            Assert.IsTrue(instance.Id.StartsWith("plugin-harness-web", StringComparison.Ordinal));
+            Assert.IsFalse(Regex.IsMatch(instance.Id, "[_A-Z ]"), $"pod name '{instance.Id}' kept an invalid character");
+        }
+
+        [TestMethod]
+        public async Task CreateContainerAsync_NoPluginNameLabel_UsesDefaultPrefix()
+        {
+            var orch = new FakeClusterOrchestrator(FastOptions());
+            orch.ReadSequence.Add(PodWithPhase("Succeeded"));
+            var spec = CreateSpec();
+            spec.Labels.Remove("crpcf.plugin-name");
+
+            var instance = await orch.CreateContainerAsync(spec);
+
+            Assert.IsTrue(instance.Id.StartsWith("plugin-", StringComparison.Ordinal));
+            Assert.IsTrue(IsDns1123Subdomain(instance.Id), $"pod name '{instance.Id}' is not DNS-1123");
+        }
+
+        [TestMethod]
+        public async Task CreateContainerAsync_SpecFailure_SurfacesAsContainerOrchestrationException()
+        {
+            var orch = new FakeClusterOrchestrator(FastOptions());
+            var spec = CreateSpec();
+            spec.Labels = null!; // forces a failure inside pod-name/pod-definition generation
+
+            var ex = await Assert.ThrowsExceptionAsync<ContainerOrchestrationException>(
+                () => orch.CreateContainerAsync(spec));
+
+            Assert.IsNotNull(ex.InnerException, "the raw exception must be preserved as InnerException");
         }
 
         // ------------------------------------------------------------------
