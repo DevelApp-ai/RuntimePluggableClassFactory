@@ -23,6 +23,7 @@
     <ProjectReference Include="..\RuntimePluggableClassFactory.Interface\RuntimePluggableClassFactory.Interface.csproj" />
     <ProjectReference Include="..\RuntimePluggableClassFactory\RuntimePluggableClassFactory.csproj" />
     <ProjectReference Include="..\RuntimePluggableClassFactory.Containerized\RuntimePluggableClassFactory.Containerized.csproj" />
+    <ProjectReference Include="..\RuntimePluggableClassFactory.Containerized.Kubernetes\RuntimePluggableClassFactory.Containerized.Kubernetes.csproj" />
   </ItemGroup>
 
 </Project>

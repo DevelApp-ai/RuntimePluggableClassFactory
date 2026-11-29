@@ -5,7 +5,10 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -16,6 +19,8 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
     /// </summary>
     public class KubernetesOrchestrator : IContainerOrchestrator
     {
+        private const string ContainerName = "plugin";
+
         private readonly IKubernetes _client;
         private readonly KubernetesOrchestratorOptions _options;
         private readonly ILogger<KubernetesOrchestrator> _logger;
@@ -41,16 +46,15 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
 
             try
             {
-                var createdPod = await _client.CoreV1.CreateNamespacedPodAsync(
-                    pod,
-                    _options.Namespace,
-                    cancellationToken: cancellationToken);
+                await CreatePodAsync(pod, cancellationToken);
 
                 _logger.LogInformation("Created pod {PodName} in namespace {Namespace}",
                     podName, _options.Namespace);
 
-                // Wait for pod to be ready
-                await WaitForPodReadyAsync(podName, cancellationToken);
+                // Wait until the pod is ready (long-running server style) or has
+                // reached a terminal phase: batch-style plugin pods complete and
+                // reach Succeeded without ever reporting the Ready condition.
+                var finalPod = await WaitForPodReadyOrTerminalAsync(podName, cancellationToken);
 
                 return new KubernetesContainerInstance
                 {
@@ -58,7 +62,7 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
                     PodName = podName,
                     Namespace = _options.Namespace,
                     CreatedAt = DateTime.UtcNow,
-                    Status = ContainerInstanceStatus.Running,
+                    Status = MapPodStatusToContainerStatus(finalPod.Status?.Phase),
                     Labels = spec.Labels
                 };
             }
@@ -77,25 +81,57 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
             if (container is not KubernetesContainerInstance k8sContainer)
                 throw new ArgumentException("Invalid container instance type");
 
+            var stopwatch = Stopwatch.StartNew();
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            if (request.Timeout > TimeSpan.Zero)
+            {
+                timeoutCts.CancelAfter(request.Timeout);
+            }
+
             try
             {
                 var execCommand = BuildExecutionCommand(request);
 
-                // For this basic implementation, we'll simulate execution
-                // In a real implementation, you would use the Kubernetes API to execute commands in the pod
-                var execResult = await SimulateExecution(k8sContainer, execCommand, cancellationToken);
+                var execResult = await ExecInPodAsync(
+                    k8sContainer, execCommand, request.InputData ?? string.Empty, timeoutCts.Token);
+
+                stopwatch.Stop();
 
                 return new ContainerExecutionResult
                 {
                     Success = execResult.ExitCode == 0,
                     Output = execResult.Output,
-                    Error = execResult.Error,
+                    Error = execResult.ExitCode == 0
+                        ? execResult.Error
+                        : (string.IsNullOrEmpty(execResult.Error)
+                            ? $"Plugin process exited with code {execResult.ExitCode}"
+                            : execResult.Error),
                     ExitCode = execResult.ExitCode,
-                    ExecutionTime = execResult.Duration
+                    ExecutionTime = stopwatch.Elapsed
+                };
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                stopwatch.Stop();
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                stopwatch.Stop();
+                _logger.LogWarning("Execution in pod {PodName} timed out after {Timeout}",
+                    k8sContainer.PodName, request.Timeout);
+
+                return new ContainerExecutionResult
+                {
+                    Success = false,
+                    Error = $"Execution timed out after {request.Timeout}",
+                    ExitCode = -1,
+                    ExecutionTime = stopwatch.Elapsed
                 };
             }
             catch (Exception ex)
             {
+                stopwatch.Stop();
                 _logger.LogError(ex, "Failed to execute command in pod {PodName}",
                     k8sContainer.PodName);
 
@@ -103,7 +139,8 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
                 {
                     Success = false,
                     Error = ex.Message,
-                    ExitCode = -1
+                    ExitCode = -1,
+                    ExecutionTime = stopwatch.Elapsed
                 };
             }
         }
@@ -117,10 +154,7 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
 
             try
             {
-                var pod = await _client.CoreV1.ReadNamespacedPodAsync(
-                    k8sContainer.PodName,
-                    k8sContainer.Namespace,
-                    cancellationToken: cancellationToken);
+                var pod = await ReadPodAsync(k8sContainer.PodName, cancellationToken);
 
                 var status = MapPodStatusToContainerStatus(pod.Status?.Phase);
 
@@ -157,10 +191,7 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
 
             try
             {
-                await _client.CoreV1.DeleteNamespacedPodAsync(
-                    k8sContainer.PodName,
-                    k8sContainer.Namespace,
-                    cancellationToken: cancellationToken);
+                await DeletePodAsync(k8sContainer.PodName, cancellationToken);
 
                 _logger.LogInformation("Deleted pod {PodName} from namespace {Namespace}",
                     k8sContainer.PodName, k8sContainer.Namespace);
@@ -182,10 +213,7 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
                     ? string.Join(",", options.LabelSelector.Select(kv => $"{kv.Key}={kv.Value}"))
                     : "crpcf.plugin=true";
 
-                var pods = await _client.CoreV1.ListNamespacedPodAsync(
-                    namespaceParameter: _options.Namespace,
-                    labelSelector: labelSelector,
-                    cancellationToken: cancellationToken);
+                var pods = await ListPodsAsync(labelSelector, cancellationToken);
 
                 return pods.Items.Select(pod => new KubernetesContainerInstance
                 {
@@ -231,9 +259,11 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
                     {
                         new V1Container
                         {
-                            Name = "plugin",
+                            Name = ContainerName,
                             Image = $"{spec.ImageName}:{spec.ImageTag}",
                             ImagePullPolicy = "Always",
+                            Command = spec.Command.Count > 0 ? spec.Command.ToList() : null,
+                            Args = spec.Args.Count > 0 ? spec.Args.ToList() : null,
                             Env = spec.EnvironmentVariables.Select(kv =>
                                 new V1EnvVar { Name = kv.Key, Value = kv.Value }).ToList(),
                             Resources = new V1ResourceRequirements
@@ -253,6 +283,7 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
                             {
                                 ReadOnlyRootFilesystem = spec.Security.ReadOnlyFileSystem,
                                 RunAsNonRoot = spec.Security.RunAsNonRoot,
+                                RunAsUser = spec.Security.RunAsUser,
                                 AllowPrivilegeEscalation = spec.Security.AllowPrivilegeEscalation,
                                 Capabilities = new V1Capabilities
                                 {
@@ -266,31 +297,32 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
             };
         }
 
-        private async Task WaitForPodReadyAsync(string podName, CancellationToken cancellationToken)
+        private async Task<V1Pod> WaitForPodReadyOrTerminalAsync(string podName, CancellationToken cancellationToken)
         {
-            const int maxAttempts = 30;
-            const int delayMs = 2000;
-
-            for (int attempt = 0; attempt < maxAttempts; attempt++)
+            for (int attempt = 0; attempt < _options.PodReadyMaxAttempts; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
                 try
                 {
-                    var pod = await _client.CoreV1.ReadNamespacedPodAsync(
-                        podName,
-                        _options.Namespace,
-                        cancellationToken: cancellationToken);
+                    var pod = await ReadPodAsync(podName, cancellationToken);
+
+                    var failure = GetPodFailure(pod);
+                    if (failure != null)
+                    {
+                        throw new ContainerOrchestrationException($"Pod {podName} failed to start: {failure}");
+                    }
+
+                    if (pod.Status?.Phase == "Succeeded")
+                    {
+                        _logger.LogInformation("Pod {PodName} completed (phase Succeeded)", podName);
+                        return pod;
+                    }
 
                     if (IsPodReady(pod))
                     {
                         _logger.LogInformation("Pod {PodName} is ready", podName);
-                        return;
-                    }
-
-                    if (IsPodFailed(pod))
-                    {
-                        throw new ContainerOrchestrationException($"Pod {podName} failed to start: {pod.Status?.Phase}");
+                        return pod;
                     }
                 }
                 catch (Exception ex) when (!(ex is ContainerOrchestrationException))
@@ -298,10 +330,10 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
                     _logger.LogWarning(ex, "Error checking pod status, attempt {Attempt}", attempt + 1);
                 }
 
-                await Task.Delay(delayMs, cancellationToken);
+                await Task.Delay(_options.PodReadyPollIntervalMs, cancellationToken);
             }
 
-            throw new ContainerOrchestrationException($"Timeout waiting for pod {podName} to become ready");
+            throw new ContainerOrchestrationException($"Timeout waiting for pod {podName} to become ready or complete");
         }
 
         private static bool IsPodReady(V1Pod pod)
@@ -310,9 +342,42 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
                 c.Type == "Ready" && c.Status == "True") == true;
         }
 
-        private static bool IsPodFailed(V1Pod pod)
+        private static string? GetPodFailure(V1Pod pod)
         {
-            return pod.Status?.Phase == "Failed";
+            var status = pod.Status;
+            if (status == null)
+            {
+                return null;
+            }
+
+            if (status.Phase == "Failed")
+            {
+                return $"phase=Failed reason={status.Reason} message={status.Message}";
+            }
+
+            if (status.Phase == "Pending" && !string.IsNullOrEmpty(status.Reason))
+            {
+                return $"reason={status.Reason} message={status.Message}";
+            }
+
+            foreach (var containerStatus in status.ContainerStatuses ?? new List<V1ContainerStatus>())
+            {
+                var waiting = containerStatus.State?.Waiting;
+                if (waiting?.Reason is "ErrImagePull" or "ImagePullBackOff" or "InvalidImageName"
+                    or "ErrImageNeverPull" or "CreateContainerError" or "CreateContainerConfigError"
+                    or "RunContainerError" or "CrashLoopBackOff")
+                {
+                    return $"container {containerStatus.Name} waiting: {waiting.Reason}: {waiting.Message}";
+                }
+
+                var terminated = containerStatus.State?.Terminated;
+                if (terminated != null && terminated.ExitCode != 0)
+                {
+                    return $"container {containerStatus.Name} terminated: exitCode={terminated.ExitCode} reason={terminated.Reason} message={terminated.Message}";
+                }
+            }
+
+            return null;
         }
 
         private static string GeneratePodName(ContainerSpec spec)
@@ -321,32 +386,93 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
                 ? $"plugin-{pluginName}"
                 : "plugin";
 
-            return $"{prefix}-{Guid.NewGuid():N}"[..63]; // K8s name limit
+            var name = $"{prefix}-{Guid.NewGuid():N}";
+            return name.Length <= 63 ? name : name[..63]; // K8s name limit
         }
 
-        private static string[] BuildExecutionCommand(ContainerExecutionRequest request)
+        private static IList<string> BuildExecutionCommand(ContainerExecutionRequest request)
         {
-            // This would be customized based on the plugin execution protocol
-            return new[]
+            if (request.ExecutionConfiguration.TryGetValue("command", out var value)
+                && value is IEnumerable<string> configured && configured.Any())
             {
-                "/bin/sh",
-                "-c",
-                $"echo '{request.InputData}' | /app/plugin-executor"
-            };
+                return configured.ToList();
+            }
+
+            // Default plugin protocol: the consumer-provided plugin-executor
+            // entrypoint reads InputData from stdin and writes the execution
+            // result to stdout, errors to stderr.
+            return new List<string> { "/app/plugin-executor" };
         }
 
         /// <summary>
-        /// WARNING: This is a placeholder simulation method. 
-        /// It MUST be replaced with actual Kubernetes exec API calls before production deployment.
-        /// Throws NotImplementedException to prevent accidental use in production.
+        /// Executes a command in the plugin container over the Kubernetes exec API
+        /// (SPDY multiplexed stream). <paramref name="inputData"/> is written to the
+        /// process stdin; stdout/stderr are captured and the process exit code is
+        /// returned. Virtual so tests and local harnesses can substitute a fake
+        /// transport without a cluster.
         /// </summary>
-        private async Task<MockExecutionResult> SimulateExecution(
+        protected virtual async Task<PodExecResult> ExecInPodAsync(
             KubernetesContainerInstance container,
-            string[] command,
+            IList<string> command,
+            string inputData,
             CancellationToken cancellationToken)
         {
-            throw new NotImplementedException("SimulateExecution is a placeholder and must be replaced with actual Kubernetes exec API calls before production deployment.");
+            var stdout = new StringBuilder();
+            var stderr = new StringBuilder();
+
+            var exitCode = await _client.NamespacedPodExecAsync(
+                container.PodName,
+                container.Namespace,
+                ContainerName,
+                command,
+                tty: false,
+                async (stdIn, stdOut, stdErr) =>
+                {
+                    var input = Encoding.UTF8.GetBytes(inputData);
+                    if (input.Length > 0)
+                    {
+                        await stdIn.WriteAsync(input, 0, input.Length, cancellationToken);
+                        await stdIn.FlushAsync(cancellationToken);
+                    }
+
+                    await Task.WhenAll(
+                        CopyToStringAsync(stdOut, stdout, cancellationToken),
+                        CopyToStringAsync(stdErr, stderr, cancellationToken));
+                },
+                cancellationToken);
+
+            return new PodExecResult
+            {
+                ExitCode = exitCode,
+                Output = stdout.ToString(),
+                Error = stderr.ToString()
+            };
         }
+
+        private static async Task CopyToStringAsync(Stream stream, StringBuilder target, CancellationToken cancellationToken)
+        {
+            var buffer = new byte[8192];
+            int read;
+            while ((read = await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken)) > 0)
+            {
+                target.Append(Encoding.UTF8.GetString(buffer, 0, read));
+            }
+        }
+
+        protected virtual Task<V1Pod> CreatePodAsync(V1Pod pod, CancellationToken cancellationToken)
+            => _client.CoreV1.CreateNamespacedPodAsync(pod, _options.Namespace, cancellationToken: cancellationToken);
+
+        protected virtual Task<V1Pod> ReadPodAsync(string podName, CancellationToken cancellationToken)
+            => _client.CoreV1.ReadNamespacedPodAsync(podName, _options.Namespace, cancellationToken: cancellationToken);
+
+        protected virtual Task DeletePodAsync(string podName, CancellationToken cancellationToken)
+            => _client.CoreV1.DeleteNamespacedPodAsync(podName, _options.Namespace, cancellationToken: cancellationToken);
+
+        protected virtual Task<V1PodList> ListPodsAsync(string labelSelector, CancellationToken cancellationToken)
+            => _client.CoreV1.ListNamespacedPodAsync(
+                namespaceParameter: _options.Namespace,
+                labelSelector: labelSelector,
+                cancellationToken: cancellationToken);
 
         private static ContainerInstanceStatus MapPodStatusToContainerStatus(string? podPhase)
         {
@@ -381,6 +507,15 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
         public string? ImagePullSecret { get; set; }
         public Dictionary<string, string> NodeSelector { get; set; } = new();
         public Dictionary<string, string> Tolerations { get; set; } = new();
+        /// <summary>
+        /// Max status polls while waiting for a pod to become ready or reach a
+        /// terminal phase (default 30).
+        /// </summary>
+        public int PodReadyMaxAttempts { get; set; } = 30;
+        /// <summary>
+        /// Delay between pod status polls in milliseconds (default 2000).
+        /// </summary>
+        public int PodReadyPollIntervalMs { get; set; } = 2000;
     }
 
     /// <summary>
@@ -393,13 +528,13 @@ namespace DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes
     }
 
     /// <summary>
-    /// Mock execution result for simulation
+    /// Raw result of a Kubernetes exec call: process exit code plus captured
+    /// stdout/stderr.
     /// </summary>
-    internal class MockExecutionResult
+    public class PodExecResult
     {
+        public int ExitCode { get; set; }
         public string Output { get; set; } = string.Empty;
         public string Error { get; set; } = string.Empty;
-        public int ExitCode { get; set; }
-        public TimeSpan Duration { get; set; }
     }
 }
