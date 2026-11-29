@@ -1,0 +1,48 @@
+{
+  "measurement": "m2-container-runtime",
+  "issue": "#52 (measurement 2, container-runtime leg of issue #28)",
+  "description": "Real container-runtime numbers: single-replica pods on a live k3s cluster driven through the RELEASED KubernetesOrchestrator (DevelApp.RuntimePluggableClassFactory.Containerized.Kubernetes v2.1.22) by k8s-testkit v11 suite 13. This is the leg that adds containerd/cgroup, K8s scheduling and single-replica pod lifecycle on top of the process-hosted leg (m2c, see data/20261123_sandbox/m2c.json).",
+  "scopeWarning": "Single-node k3s v1.37.2 (WSL2) on the Z13 machine. Image build/pull is excluded by design (RPCF ships NuGet, not an image; warm-up pull before sampling). Cold start is dominated by the ~2s Ready poll cadence (KubernetesOrchestratorOptions.PodReadyPollIntervalMs default 2000), i.e. it measures poll-interval + scheduling + container start, not a bare container start. Network transport for non-local pods is NOT measured (single node, loopback). Dispatch is a command-bearing WebSocket exec (v4.channel.k8s.io), which requires pods/exec verbs [create, get] (issue #61).",
+  "provenance": "k8s-testkit v10 run 2026-11-29T14:25:45Z (lifecycle only; exec blocked by the #61 RBAC gap) and v11 run 2026-11-29T14:48:10Z (after granting create+get on pods/exec): results/measurements/13-rpcf-container-runtime.json + 13-environment-k3s.txt (external). Aggregates below transcribed from issue #52 comments; per-sample raw arrays remain in the k8s-testkit results.",
+  "coldStartCreateToReady": {
+    "unit": "ms",
+    "n": 8,
+    "mean": 2008.4,
+    "p50": 2008.2,
+    "p95": 2009.7,
+    "max": 2009.7,
+    "v11Rerun": { "n": 8, "mean": 2010.1, "p95": 2016.7 },
+    "note": "create -> Ready; dominated by the ~2s Ready polling interval, consistent with WaitForPodReadyOrTerminalAsync cadence"
+  },
+  "destroyGracefulDeleteCall": {
+    "unit": "ms",
+    "mean": 3.2,
+    "p95": 3.6,
+    "v11Rerun": { "mean": 3.5 }
+  },
+  "sequentialPodCreationThroughput": {
+    "unit": "pods/s",
+    "value": 0.498,
+    "batchSize": 6,
+    "note": "batch of 6 sequential pod creations"
+  },
+  "executeAsyncRoundTrip": {
+    "unit": "ms",
+    "n": 5,
+    "mean": 35,
+    "p95": 50,
+    "command": ["/bin/sh", "-c", "true"],
+    "transport": "Kubernetes exec over WebSocket (v4.channel.k8s.io channel-multiplexed subprotocol), KubernetesClient 17.0.14 NamespacedPodExecAsync; requires RBAC pods/exec verbs [create, get] (issue #61)",
+    "note": "v10 could not measure this (403 on the exec WebSocket upgrade with create-only pods/exec); v11 added it after the rig granted create+get"
+  },
+  "comparisonToProcessHostedLeg": {
+    "source": "data/20261123_sandbox/m2c.json (M2c, sandbox vCPU, in-repo harness)",
+    "coldDeployProcessHostMsMean": 94.0,
+    "coldCreateToReadyPodMsMean": 2008.4,
+    "dispatchProcessHostPerCallMsAt8B": 0.11,
+    "dispatchExecRoundTripMsMean": 35.0,
+    "throughputProcessHostExecPerSec": 8500,
+    "throughputPodCreationPerSec": 0.498,
+    "note": "The pod numbers include scheduling, containerd start, and the 2s poll cadence; the process-host numbers are spawn-to-ready on loopback pipes. Different environments (sandbox vCPU vs Z13/k3s) - compare structurally, not as a controlled A/B."
+  }
+}
