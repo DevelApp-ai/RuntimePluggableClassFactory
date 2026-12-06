@@ -113,6 +113,8 @@ jobs:
         dotnet build PluginImplementations_1_2_2/PluginImplementations_1_2_2.csproj --configuration Release --no-restore /p:Version=${{ steps.version.outputs.semver }}
         dotnet build PluginImplementations_1_3_1/PluginImplementations_1_3_1.csproj --configuration Release --no-restore /p:Version=${{ steps.version.outputs.semver }}
         dotnet build PluginImplementations_1_4_1/PluginImplementations_1_4_1.csproj --configuration Release --no-restore /p:Version=${{ steps.version.outputs.semver }}
+        dotnet build PluginImplementations_MultiFileDependency/PluginImplementations_MultiFileDependency.csproj --configuration Release --no-restore /p:Version=${{ steps.version.outputs.semver }}
+        dotnet build PluginImplementations_MultiFile/PluginImplementations_MultiFile.csproj --configuration Release --no-restore /p:Version=${{ steps.version.outputs.semver }}
         dotnet build RuntimePluggableClassFactory.Containerized/RuntimePluggableClassFactory.Containerized.csproj --configuration Release --no-restore /p:Version=${{ steps.version.outputs.semver }}
         dotnet build RuntimePluggableClassFactory.Containerized.Kubernetes/RuntimePluggableClassFactory.Containerized.Kubernetes.csproj --configuration Release --no-restore /p:Version=${{ steps.version.outputs.semver }}
 
