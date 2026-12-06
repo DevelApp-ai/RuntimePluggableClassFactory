@@ -160,7 +160,7 @@ namespace RuntimePluggableClassFactory.Test
                 "The plugin's private dependency interface was not resolved");
             Assert.NotSame(
                 AssemblyLoadContext.Default,
-                AssemblyLoadContext.GetLoadContext(extendedInterface));
+                AssemblyLoadContext.GetLoadContext(extendedInterface.Assembly));
 
             // Executing the dependency-backed member works end to end.
             var dependencyNameProperty = plugin.Type.GetProperty("DependencyName");
