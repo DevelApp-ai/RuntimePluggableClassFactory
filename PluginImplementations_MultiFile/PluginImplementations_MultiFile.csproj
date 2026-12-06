@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Version>1.0.0</Version>
+    <RootNamespace>PluginImplementations</RootNamespace>
+    <AssemblyName>PluginImplementations_MultiFile</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PluginImplementations\PluginImplementations.csproj" />
+    <ProjectReference Include="..\PluginImplementations_MultiFileDependency\PluginImplementations_MultiFileDependency.csproj" />
+  </ItemGroup>
+
+  <!-- Stage the bare-DLL multi-file plugin shape (PJR #40 regression
+       fixture): the plugin DLL plus its PRIVATE dependency DLL, no
+       .deps.json, no host contract (PluginImplementations.dll) copies -
+       the documented PJR substrate deployment layout. -->
+  <Target Name="StageMultiFilePlugin" AfterTargets="PostBuildEvent">
+    <Exec Command="mkdir -p &quot;$(MSBuildThisFileDirectory)../PluginFolder/$(ProjectName)&quot; &amp;&amp; cp &quot;$(TargetPath)&quot; &quot;$(TargetDir)PluginImplementations_MultiFileDependency.dll&quot; &quot;$(MSBuildThisFileDirectory)../PluginFolder/$(ProjectName)/&quot;" Condition="'$(OS)' != 'Windows_NT'" />
+    <Exec Command="xcopy /y /d &quot;$(TargetPath)&quot; &quot;$(MSBuildThisFileDirectory)..$([System.IO.Path]::DirectorySeparatorChar)PluginFolder$([System.IO.Path]::DirectorySeparatorChar)$(ProjectName)$([System.IO.Path]::DirectorySeparatorChar)&quot; &amp;&amp; xcopy /y /d &quot;$(TargetDir)PluginImplementations_MultiFileDependency.dll&quot; &quot;$(MSBuildThisFileDirectory)..$([System.IO.Path]::DirectorySeparatorChar)PluginFolder$([System.IO.Path]::DirectorySeparatorChar)$(ProjectName)$([System.IO.Path]::DirectorySeparatorChar)&quot;" Condition="'$(OS)' == 'Windows_NT'" />
+  </Target>
+
+</Project>

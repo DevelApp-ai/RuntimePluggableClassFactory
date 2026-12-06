@@ -40,6 +40,13 @@
     <ProjectReference Include="..\PluginImplementations_1_4_1\PluginImplementations_1_4_1.csproj">
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
+    <!-- Multi-file plugin fixture (PJR #40): build-only reference so the
+         fixture stages its DLLs into PluginFolder without the test project
+         taking compile references (a compile reference would load the
+         dependency into the Default ALC and mask the folder probing). -->
+    <ProjectReference Include="..\PluginImplementations_MultiFile\PluginImplementations_MultiFile.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+    </ProjectReference>
   </ItemGroup>
 
 </Project>

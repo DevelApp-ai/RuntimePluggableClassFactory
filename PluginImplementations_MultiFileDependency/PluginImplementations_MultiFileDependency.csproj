@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Version>1.0.0</Version>
+    <RootNamespace>PluginImplementations</RootNamespace>
+    <AssemblyName>PluginImplementations_MultiFileDependency</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PluginImplementations\PluginImplementations.csproj" />
+  </ItemGroup>
+
+</Project>

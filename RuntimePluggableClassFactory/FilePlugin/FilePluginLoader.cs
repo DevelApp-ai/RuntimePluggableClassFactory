@@ -93,8 +93,19 @@ namespace DevelApp.RuntimePluggableClassFactory.FilePlugin
             // Isolate plugin context per subfolder
             foreach (string pluginSubfolder in Directory.GetDirectories(_pluginPathUri.LocalPath))
             {
-                //Isolate plugins from other parts of the program with collectible context
-                PluginLoadContext pluginLoadContext = new PluginLoadContext(pluginSubfolder);
+                //Isolate plugins from other parts of the program with collectible context.
+                //The context receives the host contract assembly names (the plugin
+                //interface T and the IPluginClass base contract): those always bind
+                //to the host copy so plugin types keep a single type identity with
+                //the host, while dependency DLLs staged next to the plugin are
+                //probed from the plugin folder (bare-DLL multi-file plugins, PJR #40).
+                PluginLoadContext pluginLoadContext = new PluginLoadContext(
+                    pluginSubfolder,
+                    new[]
+                    {
+                        typeof(T).Assembly.GetName().Name,
+                        typeof(IPluginClass).Assembly.GetName().Name
+                    });
 
                 // Track the context for potential unloading
                 _loadContexts.TryAdd(pluginSubfolder, new WeakReference(pluginLoadContext));
